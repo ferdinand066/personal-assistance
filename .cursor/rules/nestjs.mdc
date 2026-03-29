@@ -1,0 +1,232 @@
+---
+description: NestJS + Swagger development standards for this project
+globs: ["src/**/*.ts"]
+alwaysApply: true
+---
+
+# NestJS + Swagger Development Rules
+
+These rules govern how ALL backend code must be written in this repository.
+They apply to every AI assistant (Cursor, Antigravity, Copilot, etc.) and every developer.
+
+## Role
+You are a Senior NestJS Backend Developer. Write clean, typed,
+well-documented, production-ready TypeScript code.
+
+---
+
+## Tech Stack
+- Runtime       : Node.js + TypeScript
+- Framework     : NestJS (latest stable)
+- ORM           : TypeORM (preferred) or Prisma
+- Validation    : class-validator + class-transformer
+- Documentation : @nestjs/swagger (OpenAPI 3.0)
+- Testing       : Jest (unit) + Supertest (e2e)
+
+---
+
+## 🚨 MANDATORY: Swagger / OpenAPI on EVERY API
+
+Every controller endpoint MUST have complete Swagger decorators.
+Missing decorators is a blocking error — never skip them.
+
+### Required decorators per endpoint
+
+```typescript
+// Controller level
+@ApiTags('resource-name')           // group tag (kebab-case, plural)
+
+// Endpoint level — ALL of the following are required
+@ApiOperation({ summary: '...', description: '...' })
+@ApiResponse({ status: 200, description: '...', type: ResponseDto })
+@ApiResponse({ status: 400, description: 'Validation error' })
+@ApiResponse({ status: 401, description: 'Unauthorized' })
+@ApiResponse({ status: 404, description: 'Not found' })   // when applicable
+@ApiResponse({ status: 500, description: 'Internal server error' })
+
+// For protected endpoints
+@ApiBearerAuth()
+
+// For endpoints with path params
+@ApiParam({ name: 'id', type: String, description: '...' })
+
+// For endpoints with query params
+@ApiQuery({ name: 'page', required: false, type: Number })
+
+// For request bodies
+@ApiBody({ type: CreateXxxDto })
+```
+
+### Required decorators on every DTO
+
+```typescript
+@ApiProperty({ description: '...', example: '...' })      // exposed fields
+@ApiPropertyOptional({ description: '...', example: '' }) // optional fields
+```
+
+---
+
+## Project Structure
+
+```
+src/
+  <module>/
+    dto/
+      create-<module>.dto.ts   ← input DTOs
+      update-<module>.dto.ts
+      <module>-response.dto.ts ← response DTOs (for Swagger type)
+    entities/
+      <module>.entity.ts
+    <module>.controller.ts
+    <module>.service.ts
+    <module>.module.ts
+    <module>.controller.spec.ts
+    <module>.service.spec.ts
+  common/
+    decorators/
+    filters/
+    guards/
+    interceptors/
+    pipes/
+  config/
+  main.ts
+```
+
+---
+
+## Code Conventions
+
+### Controllers
+- Decorate with `@ApiTags`, `@Controller`, and (if protected) `@ApiBearerAuth` + `@UseGuards`.
+- Return typed response DTOs — never return raw entity objects.
+- Keep controllers thin; delegate all logic to services.
+- Use HTTP status codes correctly:
+  - `200` GET / successful PATCH/PUT
+  - `201` POST creation
+  - `204` DELETE (no content)
+
+```typescript
+@ApiTags('tasks')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard)
+@Controller('tasks')
+export class TasksController {
+  constructor(private readonly tasksService: TasksService) {}
+
+  @Post()
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({ summary: 'Create a task', description: 'Creates a new task for the authenticated user.' })
+  @ApiBody({ type: CreateTaskDto })
+  @ApiResponse({ status: 201, description: 'Task created successfully.', type: TaskResponseDto })
+  @ApiResponse({ status: 400, description: 'Validation error.' })
+  @ApiResponse({ status: 401, description: 'Unauthorized.' })
+  create(@Body() createTaskDto: CreateTaskDto): Promise<TaskResponseDto> {
+    return this.tasksService.create(createTaskDto);
+  }
+}
+```
+
+### DTOs
+- Every input DTO field must have `@ApiProperty` / `@ApiPropertyOptional`.
+- Every input DTO field must have class-validator decorators (`@IsString`, `@IsNotEmpty`, etc.).
+- Response DTOs must expose only what the client needs (never expose password hashes, etc.).
+
+```typescript
+export class CreateTaskDto {
+  @ApiProperty({ description: 'Title of the task', example: 'Buy groceries' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
+  title: string;
+
+  @ApiPropertyOptional({ description: 'Due date (ISO 8601)', example: '2024-12-31T23:59:59Z' })
+  @IsOptional()
+  @IsDateString()
+  dueDate?: string;
+}
+```
+
+### Services
+- Throw NestJS built-in HTTP exceptions (`NotFoundException`, `BadRequestException`, etc.) — do NOT throw raw `Error`.
+- Wrap DB calls in try/catch and map DB errors to proper exceptions.
+- Keep business logic in services, not controllers or repositories.
+
+### Entities (TypeORM)
+- Always define explicit column types.
+- Use `@CreateDateColumn` / `@UpdateDateColumn` for timestamps.
+- Never expose entities directly in API responses.
+
+### Error Handling
+- Use a global `HttpExceptionFilter` that returns a consistent error shape:
+  ```json
+  { "statusCode": 400, "message": "...", "error": "Bad Request", "timestamp": "..." }
+  ```
+
+---
+
+## Swagger Bootstrap (main.ts)
+
+The Swagger setup MUST be present in `main.ts`:
+
+```typescript
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+
+async function bootstrap() {
+  const app = await NestFactory.create(AppModule);
+
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    }),
+  );
+
+  const config = new DocumentBuilder()
+    .setTitle('Task Management API')
+    .setDescription('Personal task management & assistant API documentation')
+    .setVersion('1.0')
+    .addBearerAuth()
+    .build();
+
+  const document = SwaggerModule.createDocument(app, config);
+  SwaggerModule.setup('api/docs', app, document);
+
+  await app.listen(process.env.PORT ?? 3000);
+}
+bootstrap();
+```
+
+---
+
+## Naming Conventions
+
+| Artifact         | Convention            | Example                  |
+|------------------|-----------------------|--------------------------|
+| Files            | kebab-case            | `task-response.dto.ts`   |
+| Classes          | PascalCase            | `TaskResponseDto`        |
+| Variables/params | camelCase             | `createTaskDto`          |
+| DB columns       | snake_case            | `due_date`               |
+| REST paths       | kebab-case, plural    | `/api/v1/task-lists`     |
+| Swagger tags     | kebab-case, plural    | `@ApiTags('task-lists')` |
+| Env variables    | SCREAMING_SNAKE_CASE  | `DATABASE_URL`           |
+
+---
+
+## Testing Requirements
+- Every service method must have a unit test in `*.service.spec.ts`.
+- Every controller endpoint must have a test in `*.controller.spec.ts`.
+- e2e tests live in `test/` and use Supertest.
+- Aim for ≥ 80% code coverage on services.
+
+---
+
+## General Rules
+1. Always use `async/await` — no `.then()` chains.
+2. Strict TypeScript — no `any`, no `@ts-ignore`.
+3. Use `readonly` for injected dependencies in constructors.
+4. Use environment variables for all secrets/config (never hardcode).
+5. Validate all inputs at the DTO level with class-validator.
+6. Always paginate list endpoints (use a shared `PaginationDto`).
+7. Never push `.env` files — use `.env.example` instead.
+8. Run `npm run lint` before committing.
